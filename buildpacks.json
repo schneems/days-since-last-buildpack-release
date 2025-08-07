@@ -1,0 +1,37 @@
+{
+    "classic": [
+        {
+            "shorthand": "heroku/ruby"
+        },
+        {
+            "shorthand": "heroku/nodejs"
+        },
+        {
+            "shorthand": "heroku/python"
+        },
+        {
+            "shorthand": "heroku/java"
+        },
+        {
+            "shorthand": "heroku/clojure"
+        },
+        {
+            "shorthand": "heroku/scala"
+        },
+        {
+            "shorthand": "heroku/php"
+        },
+        {
+            "shorthand": "heroku/go"
+        },
+        {
+            "shorthand": "heroku/gradle"
+        },
+        {
+            "shorthand": "heroku/jvm"
+        },
+        {
+            "shorthand": "heroku/dotnet"
+        }
+    ]
+}

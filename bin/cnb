@@ -1,0 +1,122 @@
+#!/bin/bash
+
+# Script to process CNB buildpacks and output JSON format
+# Usage: ./bin/cnb
+
+set -e
+
+# Source shared utilities
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/utils.sh"
+
+# Function to get CNB buildpack release date
+get_cnb_buildpack_date() {
+    local buildpack_id=$1
+    local uri=$2
+
+    # Extract the docker image reference from the URI
+    local image_ref=$(echo "$uri" | sed 's|docker://||')
+    local digest=$(echo "$image_ref" | grep -o 'sha256:[a-f0-9]*')
+
+    if [ -z "$digest" ]; then
+        print_warning "Could not extract digest from URI: $uri"
+        return 1
+    fi
+
+    # Extract the image name without the digest and docker.io prefix
+    local image_name=$(echo "$image_ref" | sed 's|@sha256:[a-f0-9]*||' | sed 's|^docker\.io/||')
+
+    # Get the last_updated timestamp from Docker Hub API
+    local date_output=$(curl -s "https://registry.hub.docker.com/v2/repositories/$image_name/tags/" 2>/dev/null | \
+                       jq -r ".results[] | select(.digest == \"$digest\") | .last_updated" 2>/dev/null | head -n1)
+
+    if [ -n "$date_output" ] && [ "$date_output" != "null" ]; then
+        # Convert to a format that date can parse
+        echo "$date_output" | sed 's/T/ /' | sed 's/Z//'
+    else
+        print_warning "Could not get release date for $buildpack_id"
+        return 1
+    fi
+}
+
+# Main script
+main() {
+    print_status "Processing CNB buildpacks..."
+
+    # Check dependencies
+    check_dependencies
+
+    # Check if yq is available
+    if ! command -v yq &> /dev/null; then
+        print_error "yq is required but not installed. Please install it with: brew install yq"
+        exit 1
+    fi
+
+    # Fetch the builder.toml file
+    local builder_toml_url="https://raw.githubusercontent.com/heroku/cnb-builder-images/main/builder-24/builder.toml"
+    local builder_toml_content=$(curl -s "$builder_toml_url")
+
+    if [ -z "$builder_toml_content" ]; then
+        print_error "Could not fetch builder.toml from $builder_toml_url"
+        exit 1
+    fi
+
+    # Create a temporary file for the builder.toml content
+    local builder_toml_temp=$(mktemp)
+    echo "$builder_toml_content" > "$builder_toml_temp"
+
+    # Create a temporary file for the cleaned TOML (without [[order]] sections)
+    local cleaned_toml_temp=$(mktemp)
+
+    # Remove [[order]] sections and their content to make it parseable by yq
+    awk '
+    /^\[\[order\]\]/ {
+        in_order = 1
+        next
+    }
+    /^\[\[/ && !/^\[\[order\]\]/ {
+        in_order = 0
+    }
+    !in_order {
+        print
+    }
+    ' "$builder_toml_temp" > "$cleaned_toml_temp"
+
+    # Create a temporary file for JSON entries
+    local json_temp=$(mktemp)
+    echo "[]" > "$json_temp"
+
+    # Extract CNB buildpack information using yq and process with jq
+    yq --input-format toml eval '.buildpacks[] | select(.id | test("^heroku/"))' "$cleaned_toml_temp" -o=json | \
+    jq -s -r '.[] | "\(.id | sub("heroku/"; ""))|\(.id)|\(.uri)"' | \
+    while IFS='|' read -r buildpack_name buildpack_id uri; do
+        if [ -n "$buildpack_name" ] && [ -n "$buildpack_id" ] && [ -n "$uri" ]; then
+            print_status "Processing CNB buildpack: $buildpack_id"
+
+            local release_date=$(get_cnb_buildpack_date "$buildpack_id" "$uri")
+
+            if [ $? -eq 0 ] && [ -n "$release_date" ]; then
+                local days_since=$(calculate_days_since "$release_date")
+                local json_entry=$(create_buildpack_json_entry "$buildpack_name" "cnb" "$release_date" "$days_since")
+                # Update the JSON file
+                jq --argjson entry "$json_entry" '. += [$entry]' "$json_temp" > "${json_temp}.tmp" && mv "${json_temp}.tmp" "$json_temp"
+                print_status "Found release date for $buildpack_id: $release_date ($days_since days ago)"
+            else
+                local json_entry=$(create_buildpack_json_entry "$buildpack_name" "cnb" "unknown" "0")
+                # Update the JSON file
+                jq --argjson entry "$json_entry" '. += [$entry]' "$json_temp" > "${json_temp}.tmp" && mv "${json_temp}.tmp" "$json_temp"
+                print_warning "Could not determine release date for $buildpack_id"
+            fi
+        fi
+    done
+
+    # Clean up temporary files
+    rm -f "$builder_toml_temp" "$cleaned_toml_temp"
+
+    # Output the JSON
+    cat "$json_temp"
+    rm -f "$json_temp"
+}
+
+# Run the main function
+main "$@"

@@ -1,0 +1,72 @@
+#!/bin/bash
+
+# Script to generate a CSV report of buildpack release information
+# Usage: ./bin/report
+
+set -e
+
+# Source shared utilities
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/utils.sh"
+
+# Main script
+main() {
+    print_status "Starting buildpack release report generation..."
+
+    # Check dependencies
+    check_dependencies
+
+    # Get the script directory and project root
+    local project_root=$(get_project_root)
+    local output_dir="$project_root/output"
+
+    # Create output directory if it doesn't exist
+    mkdir -p "$output_dir"
+
+    # Create temporary file for results
+    local temp_file=$(mktemp)
+    local csv_file="$output_dir/buildpack_releases_$(date +%Y%m%d_%H%M%S).csv"
+
+    # Write CSV header
+    echo "buildpack_name,type,timestamp,days_since_release" > "$csv_file"
+
+    # Process classic buildpacks
+    print_status "Processing classic buildpacks..."
+    local classic_json=$(./bin/classic)
+
+    # Process CNB buildpacks
+    print_status "Processing CNB buildpacks..."
+    local cnb_json=$(./bin/cnb)
+
+    # Combine the JSON arrays
+    local combined_json=$(echo "$classic_json" | jq --argjson cnb "$cnb_json" '. + $cnb')
+
+    # Convert to CSV format and sort by days since release
+    echo "$combined_json" | jq -r '.[] | [.name, .type, .timestamp, .days_since_release] | @csv' | \
+    sort -t',' -k4 -nr | \
+    sed 's/"//g' >> "$csv_file"
+
+    # Display summary
+    local total_count=$(echo "$combined_json" | jq 'length')
+    local classic_count=$(echo "$classic_json" | jq 'length')
+    local cnb_count=$(echo "$cnb_json" | jq 'length')
+
+    print_status "Report generated successfully: $csv_file"
+
+    # Display summary
+    echo ""
+    print_status "Summary:"
+    echo "Total buildpacks processed: $total_count"
+    echo "Classic buildpacks: $classic_count"
+    echo "CNB buildpacks: $cnb_count"
+    echo ""
+    print_status "Top 5 buildpacks by days since last release:"
+
+    # Get top 5 buildpacks
+    echo "$combined_json" | jq -r 'sort_by(.days_since_release) | reverse | .[0:5] | .[] | "  \(.name) (\(.type)): \(.days_since_release) days ago"'
+
+    print_status "Report generation completed!"
+}
+
+# Run the main function
+main "$@"

@@ -1,0 +1,83 @@
+#!/bin/bash
+
+# Script to process classic buildpacks and output JSON format
+# Usage: ./bin/classic
+
+set -e
+
+# Source shared utilities
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/utils.sh"
+
+# Function to get classic buildpack release date
+get_classic_buildpack_date() {
+    local shorthand=$1
+    local date_output
+
+    # Try to get the release date using heroku CLI
+    date_output=$(heroku buildpacks:versions "$shorthand" 2>/dev/null | grep published | head -n1 | awk '{print $2}' | sed 's/T/ /' | sed 's/Z//') || {
+        print_warning "Could not get release date for $shorthand"
+        return 1
+    }
+
+    if [ -n "$date_output" ]; then
+        echo "$date_output"
+    else
+        print_warning "No release date found for $shorthand"
+        return 1
+    fi
+}
+
+# Main script
+main() {
+    print_status "Processing classic buildpacks..."
+
+    # Check dependencies
+    check_dependencies
+
+    # Get project root
+    local project_root=$(get_project_root)
+    local buildpacks_json="$project_root/buildpacks.json"
+
+    if [ ! -f "$buildpacks_json" ]; then
+        print_error "buildpacks.json not found in project root: $buildpacks_json"
+        exit 1
+    fi
+
+    # Read classic buildpacks from JSON
+    local classic_buildpacks=$(jq -r '.classic[].shorthand' "$buildpacks_json" 2>/dev/null)
+
+    if [ -z "$classic_buildpacks" ]; then
+        print_error "No classic buildpacks found in buildpacks.json"
+        exit 1
+    fi
+
+    # Initialize JSON array
+    local json_output="[]"
+
+    while IFS= read -r shorthand; do
+        if [ -n "$shorthand" ]; then
+            print_status "Processing classic buildpack: $shorthand"
+
+            local buildpack_name=$(get_buildpack_name "$shorthand")
+            local release_date=$(get_classic_buildpack_date "$shorthand")
+
+            if [ $? -eq 0 ] && [ -n "$release_date" ]; then
+                local days_since=$(calculate_days_since "$release_date")
+                local json_entry=$(create_buildpack_json_entry "$buildpack_name" "classic" "$release_date" "$days_since")
+                json_output=$(echo "$json_output" | jq --argjson entry "$json_entry" '. += [$entry]')
+                print_status "Found release date for $shorthand: $release_date ($days_since days ago)"
+            else
+                local json_entry=$(create_buildpack_json_entry "$buildpack_name" "classic" "unknown" "0")
+                json_output=$(echo "$json_output" | jq --argjson entry "$json_entry" '. += [$entry]')
+                print_warning "Could not determine release date for $shorthand"
+            fi
+        fi
+    done <<< "$classic_buildpacks"
+
+    # Output the JSON
+    echo "$json_output"
+}
+
+# Run the main function
+main "$@"
