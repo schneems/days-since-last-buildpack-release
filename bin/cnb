@@ -46,9 +46,9 @@ main() {
     # Check dependencies
     check_dependencies
 
-    # Check if yq is available
-    if ! command -v yq &> /dev/null; then
-        print_error "yq is required but not installed. Please install it with: brew install yq"
+    # Check if dyff is available
+    if ! command -v dyff &> /dev/null; then
+        print_error "dyff is required but not installed. Please install it with: brew install dyff"
         exit 1
     fi
 
@@ -65,30 +65,13 @@ main() {
     local builder_toml_temp=$(mktemp)
     echo "$builder_toml_content" > "$builder_toml_temp"
 
-    # Create a temporary file for the cleaned TOML (without [[order]] sections)
-    local cleaned_toml_temp=$(mktemp)
-
-    # Remove [[order]] sections and their content to make it parseable by yq
-    awk '
-    /^\[\[order\]\]/ {
-        in_order = 1
-        next
-    }
-    /^\[\[/ && !/^\[\[order\]\]/ {
-        in_order = 0
-    }
-    !in_order {
-        print
-    }
-    ' "$builder_toml_temp" > "$cleaned_toml_temp"
-
     # Create a temporary file for JSON entries
     local json_temp=$(mktemp)
     echo "[]" > "$json_temp"
 
-    # Extract CNB buildpack information using yq and process with jq
-    yq --input-format toml eval '.buildpacks[] | select(.id | test("^heroku/"))' "$cleaned_toml_temp" -o=json | \
-    jq -s -r '.[] | "\(.id | sub("heroku/"; ""))|\(.id)|\(.uri)"' | \
+    # Extract CNB buildpack information using dyff and process with jq
+    dyff json "$builder_toml_temp" | \
+    jq -r '.buildpacks[] | select(.id | test("^heroku/")) | "\(.id | sub("heroku/"; ""))|\(.id)|\(.uri)"' | \
     while IFS='|' read -r buildpack_name buildpack_id uri; do
         if [ -n "$buildpack_name" ] && [ -n "$buildpack_id" ] && [ -n "$uri" ]; then
             print_status "Processing CNB buildpack: $buildpack_id"
@@ -111,7 +94,7 @@ main() {
     done
 
     # Clean up temporary files
-    rm -f "$builder_toml_temp" "$cleaned_toml_temp"
+    rm -f "$builder_toml_temp"
 
     # Output the JSON
     cat "$json_temp"
